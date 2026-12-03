@@ -11,7 +11,7 @@ class UserProfile(models.Model):
     user = models.OneToOneField(User,on_delete=models.CASCADE,related_name="profiles")
     profile_pic = models.FileField(upload_to='static/profile_pic',null=True,blank=True)
     address=models.TextField(null=True,blank=True)
-    city = models.OneToOneField(City,on_delete=models.CASCADE,related_name='cities')
+    city = models.ForeignKey(City,on_delete=models.CASCADE,related_name='cities')
     Skills=models.ManyToManyField(Skill,related_name="skills")
     experiance=models.TextField(null=True,blank=True)
     created_at=models.DateTimeField(auto_now_add=True)
@@ -19,7 +19,6 @@ class UserProfile(models.Model):
     
     
     def __str__(self):
-        
         return f"{self.user.email}'s profile"
     
 #project description 
