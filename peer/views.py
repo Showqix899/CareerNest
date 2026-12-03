@@ -227,6 +227,62 @@ class PeerListView(APIView):
         data = paginator.get_paginated_response(serializer.data).data
         cache.set(cache_key,data,CACHE_TTL)
         return Response(data,status=status.HTTP_200_OK)
+
+
+
+
+class PeerCancelation(APIView):
+    
+    """peer canclation login (unfollow/unfriend)"""
+    
+    permission_classes=[IsAuthenticated]
+    @extend_schema(
+            tags=["Peer"],  # groups the endpoint in Swagger
+            summary="peer cacelation",  # one-line description in Swagger
+            parameters=[  # documents the query params so Swagger shows input boxes
+                OpenApiParameter("ID", OpenApiTypes.INT, description="Peer ID"),
+            ],
+            responses={
+                        200: OpenApiResponse(description="Peer cacneled"),
+                        404: OpenApiResponse(description="Peer request not found / Peer not found"),
+        }, 
+    )
+    def delete(self,request,id):
         
+        user = request.user
         
+        #get the peer 
+        peer = Peer.objects.filter(id=id).select_related("sender","receiver")
+        
+        if not peer:
+            return Response({
+                "message":"peer not found"
+            },status=status.HTTP_404_NOT_FOUND)
+        
+        if not peer.sender == user or peer.receiver == user:
+            
+            return Response({
+                "message":"you are not authorized to perfom it. how did you get accese"
+            })
+            
+            
+        
+        #get the peer request to set status rejected
+        peer_request = PeerRequest.objects.get(sender=peer.sender,receiver=peer.receiver)
+        if not peer:
+            return Response({
+                "message":"peer request not found"
+            },status=status.HTTP_404_NOT_FOUND)
+            
+        
+        #db queries 
+        peer_request.status=PeerRequest.STATUS.reject
+        peer.delete()
+        peer_request.save()
+        
+        return Response({
+            "message":"peer canceled",
+            
+        },status = status.HTTP_200_OK)
+         
         

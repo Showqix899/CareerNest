@@ -1,6 +1,6 @@
 
 from django.urls import path
-from .views import SendPeerRequestView,ListPeerRequestView,AcceptingPeerRequest,RjectPeerRequest,PeerListView
+from .views import SendPeerRequestView,ListPeerRequestView,AcceptingPeerRequest,RjectPeerRequest,PeerListView,PeerCancelation
 
 urlpatterns = [
     path(
@@ -23,6 +23,7 @@ urlpatterns = [
         RjectPeerRequest.as_view(),
         name="reject"
     ),
-    path("peer-list/",PeerListView.as_view(),name="peer-list")
+    path("peer-list/",PeerListView.as_view(),name="peer-list"),
+    path("cancel/<uuid:id>/",PeerCancelation.as_view(),name="cacel")
     
 ]
