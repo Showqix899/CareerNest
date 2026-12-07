@@ -1,5 +1,15 @@
-from django.urls import path, include
-from .views import UserProfileCreateView,UserProfileDeleteView,UserProfileListView,UserProfileDetailView,UserProfileUpdateView
+from django.urls import path
+from .views import (
+    UserProfileCreateView,
+    UserProfileDeleteView,
+    UserProfileListView,
+    UserProfileDetailView,
+    UserProfileUpdateView,
+    ProjectListCreateView,
+    ProjectDetailView,
+    ProjectMediaListCreateView,
+    ProjectMediaDetailView,
+)
 
 urlpatterns = [
     
@@ -31,5 +41,14 @@ urlpatterns = [
         UserProfileDeleteView.as_view(),
         name="profile-delete"
     ),
+
+    path("projects/", ProjectListCreateView.as_view(), name="project-list-create"),
+    path("projects/<uuid:pk>/", ProjectDetailView.as_view(), name="project-detail"),
+    path(
+        "projects/<uuid:project_id>/media/",
+        ProjectMediaListCreateView.as_view(),
+        name="project-media-list-create",
+    ),
+    path("media/<uuid:pk>/", ProjectMediaDetailView.as_view(), name="project-media-detail"),
 
 ]
