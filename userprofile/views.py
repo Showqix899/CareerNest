@@ -870,3 +870,183 @@ class ProjectMediaDetailView(APIView):
         media.delete()
         bump_version(project_id, "project_media")
         return Response({"message": "Media deleted successfully"}, status=status.HTTP_200_OK)
+
+
+
+class AddCVView(APIView):
+    """
+    Upload a CV for the logged-in user.
+    """
+
+    permission_classes = [IsAuthenticated]
+    # parser_classes = [MultiPartParser, FormParser]
+
+    @extend_schema(
+        tags=["CV"],
+        summary="Add a CV",
+        description=(
+            "Uploads a CV file for the logged-in user. The owner is taken from "
+            "the access token, not from the request body.\n\n"
+            "A user can have at most **5 CVs**. Send the request as "
+            "`multipart/form-data` with a `file` and a `title`."
+        ),
+        request={"multipart/form-data": CVSerializer},
+        responses={
+            201: OpenApiResponse(
+                response=CVSerializer,
+                description="The CV was created.",
+            ),
+            400: OpenApiResponse(
+                description=(
+                    "Validation error: `file` or `title` is missing, or the user "
+                    "already has 5 CVs."
+                ),
+            ),
+            401: OpenApiResponse(description="Missing or invalid access token."),
+        },
+    )
+    def post(self, request):
+
+        serializer = CVSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+
+        serializer.is_valid(raise_exception=True)
+        serializer.save(user=request.user)
+
+        bump_version(request.user.id, "user_cv")
+        
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+    
+
+def _cv_list_key(user_id):
+    return f"cv:list:{user_id}:{_get_version(user_id, 'user_cv')}"
+
+
+class CVListView(APIView):
+    """List the logged-in user's CVs (max 5, so no pagination)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["CV"],
+        summary="List my CVs",
+        description=(
+            "Returns all CVs of the logged-in user, newest first. A user can have "
+            "at most 5, so the response is a plain list, not paginated. "
+            "Results are cached for 5 minutes and the cache is cleared when a CV "
+            "is added or deleted."
+        ),
+        responses={
+            200: OpenApiResponse(
+                response=CVSerializer(many=True),
+                description="The user's CVs.",
+            ),
+            401: OpenApiResponse(description="Missing or invalid access token."),
+        },
+    )
+    def get(self, request):
+
+        cache_key = _cv_list_key(request.user.id)
+
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached)
+
+        cvs = CV.objects.filter(user=request.user).order_by("-created_at")
+
+        data = list(
+            CVSerializer(cvs, many=True, context={"request": request}).data
+        )
+
+        cache.set(cache_key, data, CACHE_SECONDS)
+
+        return Response(data)
+
+
+class CVDetailView(APIView):
+    """Read or delete one of the logged-in user's CVs."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["CV"],
+        summary="Get one of my CVs",
+        description=(
+            "Returns one CV owned by the logged-in user. The CV is looked up in "
+            "the cached CV list first and only read from the database when that "
+            "list is not cached. CVs of other users return 404."
+        ),
+        responses={
+            200: OpenApiResponse(response=CVSerializer, description="The CV."),
+            401: OpenApiResponse(description="Missing or invalid access token."),
+            404: OpenApiResponse(
+                description="No CV with this id among your CVs."
+            ),
+        },
+    )
+    def get(self, request, pk):
+
+        # 1. Try the cached list first
+        cached_list = cache.get(_cv_list_key(request.user.id))
+
+        if cached_list is not None:
+            for item in cached_list:
+                if str(item["id"]) == str(pk):
+                    return Response(item)
+
+            # The cached list holds all of this user's CVs, so a miss means
+            # the CV is not theirs (or does not exist)
+            return Response(
+                {"detail": "No CV matches the given id."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        # 2. List not cached: read from the database
+        cv = get_object_or_404(CV, pk=pk, user=request.user)
+
+        return Response(
+            CVSerializer(cv, context={"request": request}).data
+        )
+
+    @extend_schema(
+        tags=["CV"],
+        summary="Delete a CV",
+        description=(
+            "Permanently deletes one of your CVs and its uploaded file. "
+            "This cannot be undone."
+        ),
+        responses={
+            200: OpenApiResponse(
+                description="CV deleted.",
+                examples=[
+                    OpenApiExample(
+                        "Deleted",
+                        value={"message": "CV deleted successfully"},
+                        response_only=True,
+                        status_codes=["200"],
+                    ),
+                ],
+            ),
+            401: OpenApiResponse(description="Missing or invalid access token."),
+            404: OpenApiResponse(
+                description="No CV with this id among your CVs."
+            ),
+        },
+    )
+    def delete(self, request, pk):
+
+        cv = get_object_or_404(CV, pk=pk, user=request.user)
+
+        file = cv.file
+        cv.delete()
+        file.delete(save=False)  # remove the file from storage too
+
+        # Clears the CV list and the profile detail endpoint
+        bump_version(request.user.id, "user_cv")
+
+        return Response(
+            {"message": "CV deleted successfully"},
+            status=status.HTTP_200_OK,
+        )

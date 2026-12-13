@@ -75,10 +75,24 @@ class ProjectMediaSerializer(serializers.ModelSerializer):
 
 
 class CVSerializer(serializers.ModelSerializer):
+    """cv serializer"""
     class Meta:
         model = CV
         fields = ['id', 'user', 'file', 'title', 'created_at']
         read_only_fields = ['id', 'user', 'created_at']
+
+    def validate(self, attrs):
+        if self.instance is None:
+            request = self.context.get("request")
+
+            if request and request.user.is_authenticated:
+                count = CV.objects.filter(user=request.user).count()
+
+                if count >= 5:
+                    raise serializers.ValidationError(
+                        "You can only add up to 5 CVs."
+                    )
+        return attrs
         
 
 

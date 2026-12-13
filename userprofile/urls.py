@@ -9,6 +9,9 @@ from .views import (
     ProjectDetailView,
     ProjectMediaListCreateView,
     ProjectMediaDetailView,
+    AddCVView,
+    CVListView,
+    CVDetailView,
 )
 
 urlpatterns = [
@@ -50,5 +53,8 @@ urlpatterns = [
         name="project-media-list-create",
     ),
     path("media/<uuid:pk>/", ProjectMediaDetailView.as_view(), name="project-media-detail"),
+    path("cv/add/",AddCVView.as_view(),name="add-cv"),
+    path("cvs/", CVListView.as_view()),
+    path("cvs/<uuid:pk>/", CVDetailView.as_view()),
 
 ]
