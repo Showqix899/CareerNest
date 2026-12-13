@@ -22,8 +22,11 @@ from .serializers import (
     UserProfileSerializer,
     ProjectDescriptionSerializer,
     ProjectMediaSerializer,
+    CVSerializer,
+    _ProfileProjectDoc,
+    _UserProfileDetailDoc,
 )
-from .models import UserProfile, ProjectDescription, ProjectMedia
+from .models import UserProfile, ProjectDescription, ProjectMedia,CV
 from config.permissions import IsOwnerOrReadOnly
 from config.cache_set import _get_version,bump_version,_version_key
 from config.pagination import AddPagination
@@ -261,10 +264,12 @@ class UserProfileListView(APIView):
 
 
 
+
 class UserProfileDetailView(APIView):
     """
     Read one profile by its profile id (not the user id).
 
+    The response includes the user's projects (with media) and CVs.
     Any logged-in user can read any profile. Only the owner can change or delete it,
     and those actions are handled by the update and delete views.
     """
@@ -275,14 +280,18 @@ class UserProfileDetailView(APIView):
         tags=["User Profile"],
         summary="Get a profile",
         description=(
-            "Returns one profile with its city and skills.\n\n"
+            "Returns one profile with its city, skills, projects (each with its "
+            "media files) and CVs.\n\n"
             "`pk` is the **profile id** from the list or create response. "
             "Any logged-in user can read any profile."
         ),
         responses={
             200: OpenApiResponse(
-                response=UserProfileSerializer,
-                description="The requested profile.",
+                response=_UserProfileDetailDoc,
+                description=(
+                    "The requested profile, including `projects` (each with a "
+                    "`media` list) and `cvs`."
+                ),
             ),
             401: OpenApiResponse(description="Missing or invalid access token."),
             404: OpenApiResponse(description="No profile exists with this id."),
@@ -299,25 +308,45 @@ class UserProfileDetailView(APIView):
 
         self.check_object_permissions(request, profile)
 
-        version = _get_version(
-            profile.user_id, "user_profile"
-        )
+        user_id = profile.user_id
 
-        cache_key = f"user_profile:detail:{pk}:{version}"
+        cache_key = (
+            f"user_profile:detail:{pk}:"
+            f"{_get_version(user_id, 'user_profile')}:"
+            f"{_get_version(user_id, 'user_project')}:"
+            f"{_get_version(user_id, 'user_cv')}"
+        )
 
         cached_data = cache.get(cache_key)
 
         if cached_data is not None:
             return Response(cached_data)
 
-        serializer = UserProfileSerializer(
-            profile,
-            context={"request": request}
-        )
+        context = {"request": request}
 
-        cache.set(cache_key, serializer.data, timeout=300)
+        projects = ProjectDescription.objects.filter(
+            user_id=user_id
+        ).prefetch_related("proj_des")
 
-        return Response(serializer.data)
+        cvs = CV.objects.filter(user_id=user_id)
+
+        data = dict(UserProfileSerializer(profile, context=context).data)
+
+        data["projects"] = []
+        for project in projects:
+            project_data = dict(
+                ProjectDescriptionSerializer(project, context=context).data
+            )
+            project_data["media"] = ProjectMediaSerializer(
+                project.proj_des.all(), many=True, context=context
+            ).data
+            data["projects"].append(project_data)
+
+        data["cvs"] = CVSerializer(cvs, many=True, context=context).data
+
+        cache.set(cache_key, data, timeout=300)
+
+        return Response(data)
 
 
 

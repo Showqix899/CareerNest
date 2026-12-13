@@ -1,7 +1,7 @@
 import os
 
 from rest_framework import serializers
-from .models import UserProfile, ProjectDescription, ProjectMedia
+from .models import UserProfile, ProjectDescription, ProjectMedia,CV
 from django.contrib.auth import get_user_model
 from admin_panel.models import City,Skill
 
@@ -72,3 +72,27 @@ class ProjectMediaSerializer(serializers.ModelSerializer):
                 )
 
         return attrs
+
+
+class CVSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CV
+        fields = ['id', 'user', 'file', 'title', 'created_at']
+        read_only_fields = ['id', 'user', 'created_at']
+        
+
+
+#for api schema 
+class _ProfileProjectDoc(ProjectDescriptionSerializer):
+    media = ProjectMediaSerializer(many=True, read_only=True)
+
+    class Meta(ProjectDescriptionSerializer.Meta):
+        fields = ProjectDescriptionSerializer.Meta.fields + ["media"]
+
+
+class _UserProfileDetailDoc(UserProfileSerializer):
+    projects = _ProfileProjectDoc(many=True, read_only=True)
+    cvs = CVSerializer(many=True, read_only=True)
+
+    class Meta(UserProfileSerializer.Meta):
+        fields = UserProfileSerializer.Meta.fields + ["projects", "cvs"]
