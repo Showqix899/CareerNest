@@ -37,6 +37,7 @@ ALLOWED_HOSTS = []
 # Application definition
 
 INSTALLED_APPS = [
+    'daphne',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -50,9 +51,12 @@ INSTALLED_APPS = [
     'admin_panel',
     'peer',
     "job_posting",
+    "notifications",
+    "messaging",
     
     
     #third party apps
+    "channels",
     "rest_framework",
     "drf_spectacular",
     "rest_framework_simplejwt",
@@ -79,8 +83,10 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
 }
 
+
+
 #cache time out 
-CACHE_TTL=os.getenv("CACHE_TTL")
+CACHE_TTL=int(os.getenv("CACHE_TTL"))
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -117,6 +123,14 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'config.wsgi.application'
+ASGI_APPLICATION = "config.asgi.application"
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [os.getenv("REDIS_URL")]},
+    }
+}
 
 REST_FRAMEWORK = {
     # Tells DRF: protected endpoints read the header

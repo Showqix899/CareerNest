@@ -6,6 +6,9 @@ from rest_framework.views import APIView
 from django.core.cache import cache  # Django's cache API: get / set / incr
 from rest_framework.pagination import PageNumberPagination
 from django.conf import settings
+from django.db import transaction
+from notifications.models import Notification
+from notifications.services import notify
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
@@ -68,15 +71,17 @@ class SendPeerRequestView(APIView):
         """check if the serializer is valid or not and invalidate cache"""
 
         if serializer.is_valid():
-            
-            peer_request=serializer.save()
-            bump_version(peer_request.receiver.id,"peer_request")
-            return Response(
-                {"message": "peer request has been sent"},
-                status=status.HTTP_200_OK,
-            )
-
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            with transaction.atomic():
+                peer_request = serializer.save()
+                notify(
+                    recipient=peer_request.receiver,
+                    actor=request.user,
+                    type=Notification.Type.PEER_REQUEST_SENT,
+                    message=f"{request.user.full_name} sent you a peer request",
+                    data={"peer_request_id": str(peer_request.id)},
+                )
+                bump_version(peer_request.receiver_id, "peer_request")
+                return Response({"message": "peer request has been sent"}, status=status.HTTP_200_OK)
 
 
 class RjectPeerRequest(APIView):
@@ -119,19 +124,25 @@ class AcceptingPeerRequest(APIView):
         },
     )
     def post(self, request, id):
-        
-        try:
-            peer_request = PeerRequest.objects.get(id=id, receiver=request.user)
-            
+        with transaction.atomic():
+            peer_request = get_object_or_404(
+                PeerRequest.objects.select_for_update(),
+                id=id, receiver=request.user, status=PeerRequest.STATUS.pending,
+            )
             Peer.objects.create(sender=peer_request.sender, receiver=peer_request.receiver)
-    
             peer_request.status = PeerRequest.STATUS.accepted
             peer_request.save()
-            bump_version(peer_request.receiver_id,"peer_request")
-            bump_version(peer_request.receiver.id,"peer")
-            return Response({"message": "you are now peered"}, status=status.HTTP_200_OK)
-        except PeerRequest.DoesNotExist:
-            return Response({"message":"There is no request to accept"})
+            notify(
+                recipient=peer_request.sender,   # the one who asked
+                actor=request.user,
+                type=Notification.Type.PEER_REQUEST_ACCEPTED,
+                message=f"{request.user.full_name} accepted your peer request",
+                data={"peer_request_id": str(peer_request.id)},
+            )
+        bump_version(peer_request.receiver_id, "peer_request")
+        bump_version(peer_request.receiver_id, "peer")
+        bump_version(peer_request.sender_id, "peer")
+        return Response({"message": "you are now peered"}, status=status.HTTP_200_OK)
 
 
 class ListPeerRequestView(APIView):
