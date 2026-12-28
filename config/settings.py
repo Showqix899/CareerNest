@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'userprofile',
     'admin_panel',
     'peer',
+    "job_posting",
     
     
     #third party apps

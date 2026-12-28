@@ -33,6 +33,7 @@ urlpatterns = [
     path("api/admin/",include("admin_panel.urls")),
     path("api/peer/",include("peer.urls")),
     path("api/user-profile/",include("userprofile.urls")),
+    path("api/jobs/",include("job_posting.urls")),
     
     
      # 1) The raw schema file (JSON/YAML). Swagger and Redoc read from this.
