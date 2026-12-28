@@ -9,4 +9,5 @@ urlpatterns = [
     path("applications/", views.ApplyJobView.as_view()),
     path("applications/mine/", views.MyApplicationListView.as_view()),
     path("applications/<uuid:id>/", views.WithdrawApplicationView.as_view()),
+    path("recomended/",views.RecommendedJobView.as_view()),
 ]

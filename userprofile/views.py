@@ -7,8 +7,9 @@ from django.conf import settings
 from django.db.models import Q
 from django.core.cache import cache
 from rest_framework.permissions import BasePermission, SAFE_METHODS
-
-
+from rest_framework.parsers import MultiPartParser, FormParser
+from django.db import transaction
+from .tasks import analyze_cv
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
@@ -30,7 +31,6 @@ from .models import UserProfile, ProjectDescription, ProjectMedia,CV
 from config.permissions import IsOwnerOrReadOnly
 from config.cache_set import _get_version,bump_version,_version_key
 from config.pagination import AddPagination
-
 
 
 
@@ -874,51 +874,35 @@ class ProjectMediaDetailView(APIView):
 
 
 class AddCVView(APIView):
-    """
-    Upload a CV for the logged-in user.
-    """
+    """Upload a CV for the logged-in user."""
 
     permission_classes = [IsAuthenticated]
-    # parser_classes = [MultiPartParser, FormParser]
+    parser_classes = [MultiPartParser, FormParser]
 
     @extend_schema(
         tags=["CV"],
         summary="Add a CV",
         description=(
-            "Uploads a CV file for the logged-in user. The owner is taken from "
-            "the access token, not from the request body.\n\n"
-            "A user can have at most **5 CVs**. Send the request as "
-            "`multipart/form-data` with a `file` and a `title`."
+            "Upload a `file` and a `title` as `multipart/form-data`. "
+            "At most **5 CVs** per user. PDF CVs are analyzed in the background "
+            "and used for job recommendations."
         ),
         request={"multipart/form-data": CVSerializer},
         responses={
-            201: OpenApiResponse(
-                response=CVSerializer,
-                description="The CV was created.",
-            ),
-            400: OpenApiResponse(
-                description=(
-                    "Validation error: `file` or `title` is missing, or the user "
-                    "already has 5 CVs."
-                ),
-            ),
+            201: OpenApiResponse(response=CVSerializer, description="The CV was created."),
+            400: OpenApiResponse(description="Validation error or CV limit reached."),
             401: OpenApiResponse(description="Missing or invalid access token."),
         },
     )
     def post(self, request):
-
-        serializer = CVSerializer(
-            data=request.data,
-            context={"request": request},
-        )
-
+        serializer = CVSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        serializer.save(user=request.user)
+        cv = serializer.save(user=request.user)
 
         bump_version(request.user.id, "user_cv")
-        
+        transaction.on_commit(lambda: analyze_cv.delay(str(cv.id)))
+
         return Response(serializer.data, status=status.HTTP_201_CREATED)
-    
 
 def _cv_list_key(user_id):
     return f"cv:list:{user_id}:{_get_version(user_id, 'user_cv')}"

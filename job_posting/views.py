@@ -1,13 +1,19 @@
+import hashlib
 import uuid
+from datetime import timedelta
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.core.cache import cache
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated, BasePermission, SAFE_METHODS
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.db.models import Case, Count, F, IntegerField, Q, Value, When
+
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
@@ -16,9 +22,19 @@ from .models import JobPost, AppliedJob
 from .serializers import JobPostSerializer, AppliedJobSerializer
 from config.cache_set import bump_version, _get_version
 from config.pagination import AddPagination
+from userprofile.models import CareerProfile
 
 
 CACHE_TTL = settings.CACHE_TTL
+
+POSTED_WITHIN = {
+    "24h": timedelta(hours=24),
+    "week": timedelta(days=7),
+    "month": timedelta(days=30),
+}
+
+#only these params change the result, so only these go into the cache key
+CACHE_PARAMS = ("page", "page_size", "search", "job_type", "city", "experience", "posted")
 
 PAGE_PARAMS = [
     OpenApiParameter("page", OpenApiTypes.INT, description="Page number"),
@@ -26,6 +42,8 @@ PAGE_PARAMS = [
 ]
 
 FILTER_PARAMS = [
+    OpenApiParameter("search", OpenApiTypes.STR, description="Job title, e.g. django developer, devops, ai engineer"),
+    OpenApiParameter("posted", OpenApiTypes.STR, enum=list(POSTED_WITHIN), description="Posted within"),
     OpenApiParameter("job_type", OpenApiTypes.STR, enum=JobPost.JobType.values),
     OpenApiParameter("city", OpenApiTypes.UUID, description="City ID"),
     OpenApiParameter("experience", OpenApiTypes.INT, description="Your years of experience"),
@@ -41,13 +59,15 @@ class IsJobOwnerOrReadOnly(BasePermission):
         return obj.owner == request.user
 
 
-def _cached_list(view, request, queryset, serializer_class, key_id, tag):
+def _cached_list(view, request, queryset, serializer_class, key_id, tag, shared=False):
     """paginate, serialize and cache a list"""
     version = _get_version(key_id, tag)  #current version
-    params = request.query_params.urlencode()  #page, page_size and filters
+    params = [(k, request.query_params[k]) for k in CACHE_PARAMS if request.query_params.get(k)]
+    params_hash = hashlib.md5(urlencode(params).encode()).hexdigest()  #short, safe key
 
-    #unique per view + user + id + version + query params
-    cache_key = f"{tag}:{view.__class__.__name__}:{request.user.id}:{key_id}:v{version}:{params}"
+    #shared lists are the same for everyone, so all users reuse one cache entry
+    owner = "all" if shared else request.user.id
+    cache_key = f"{tag}:{view.__class__.__name__}:{owner}:{key_id}:v{version}:{params_hash}"
 
     cached = cache.get(cache_key)
     if cached is not None:
@@ -68,6 +88,19 @@ def _filter_jobs(request, jobs):
     job_type = request.query_params.get("job_type")
     city = request.query_params.get("city")
     experience = request.query_params.get("experience")
+    search = request.query_params.get("search", "").strip()[:100]
+    posted = request.query_params.get("posted")
+
+    #every word must be in the title, in any order
+    for word in search.split()[:5]:
+        if word.lower() == "developer":
+            word = "dev"  #matches both "dev" and "developer"
+        jobs = jobs.filter(title__icontains=word)
+
+    if posted:
+        if posted not in POSTED_WITHIN:
+            raise ValidationError({"posted": "Use 24h, week or month."})
+        jobs = jobs.filter(created_at__gte=timezone.now() - POSTED_WITHIN[posted])
 
     if job_type:
         jobs = jobs.filter(job_type=job_type)
@@ -94,7 +127,7 @@ class JobPostListCreateView(APIView):
 
     @extend_schema(
         tags=["Job"],
-        summary="All open job posts",
+        summary="Search and filter open job posts",
         parameters=PAGE_PARAMS + FILTER_PARAMS,
         responses={
             200: JobPostSerializer(many=True),
@@ -104,7 +137,7 @@ class JobPostListCreateView(APIView):
     def get(self, request):
         jobs = JobPost.objects.filter(status=True).prefetch_related("skill").order_by("-created_at")
         jobs = _filter_jobs(request, jobs)
-        return _cached_list(self, request, jobs, JobPostSerializer, "all", "job_post")
+        return _cached_list(self, request, jobs, JobPostSerializer, "all", "job_post", shared=True)
 
     @extend_schema(
         tags=["Job"],
@@ -322,3 +355,68 @@ class WithdrawApplicationView(APIView):
         bump_version(request.user.id, "applied_job")
         bump_version(job_id, "job_applicants")
         return Response({"message": "application withdrawn"}, status=status.HTTP_200_OK)
+    
+    
+    
+class RecommendedJobView(APIView):
+    """Jobs recommended from the user's career profile"""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["Job"],
+        summary="Jobs recommended from your CVs",
+        parameters=PAGE_PARAMS,
+        responses={
+            200: JobPostSerializer(many=True),
+            202: OpenApiResponse(description="No career profile yet"),
+        },
+    )
+    def get(self, request):
+        profile = CareerProfile.objects.filter(user=request.user).first()
+        if not profile:
+            return Response(
+                {"message": "No job data yet. Upload a PDF CV or wait for processing."},
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        params = hashlib.md5(request.query_params.urlencode().encode()).hexdigest()
+        cache_key = (
+            f"recommend:{request.user.id}:{profile.updated_at.timestamp()}:{params}:"
+            f"{_get_version('all', 'job_post')}:{_get_version(request.user.id, 'applied_job')}"
+        )
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached, status=status.HTTP_200_OK)
+
+        skill_q = Q(pk__in=[])  # matches nothing
+        for name in profile.skills:
+            skill_q |= Q(skill__name__iexact=name)
+
+        title_q = Q(pk__in=[])
+        for title in profile.job_titles:
+            title_q |= Q(title__icontains=title.lower().replace("developer", "dev"))
+
+        jobs = (
+            JobPost.objects.filter(status=True, experience_years__lte=profile.experience_years + 1)
+            .exclude(owner=request.user)
+            .exclude(applications__applicant=request.user)
+            .annotate(
+                skill_score=Count("skill", filter=skill_q, distinct=True),
+                title_score=Case(
+                    When(title_q, then=Value(3)),
+                    default=Value(0),
+                    output_field=IntegerField(),
+                ),
+            )
+            .filter(Q(skill_score__gt=0) | Q(title_score__gt=0))
+            .order_by((F("skill_score") * 2 + F("title_score")).desc(), "-created_at")
+            .prefetch_related("skill")
+        )
+
+        paginator = AddPagination()
+        page = paginator.paginate_queryset(jobs, request, view=self)
+        data = paginator.get_paginated_response(JobPostSerializer(page, many=True).data).data
+
+        cache.set(cache_key, data, CACHE_TTL)
+        return Response(data, status=status.HTTP_200_OK)

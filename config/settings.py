@@ -95,6 +95,12 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = 'config.urls'
 
+#gen ai config 
+# settings.py
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") # on the free tier
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',

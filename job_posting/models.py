@@ -7,9 +7,18 @@ from accounts.models import User
 from admin_panel.models import Skill,City
 from userprofile.models import CV
 
+from django.contrib.postgres.indexes import GinIndex, OpClass
+from django.db.models.functions import Upper
+
 
 #job posting 
 class JobPost(models.Model):
+    
+    class Meta:
+        indexes = [
+            models.Index(fields=["status", "-created_at"], name="job_status_date"),
+            models.Index(fields=["city", "status", "-created_at"], name="job_city_date"),
+        ]
     
     class JobType(models.TextChoices):
         

@@ -4,6 +4,7 @@ from accounts.models import User
 from django.core.exceptions import ValidationError
 from admin_panel.models import Skill,City
 
+
 #user profile 
 class UserProfile(models.Model):
     
@@ -70,4 +71,13 @@ class CV(models.Model):
     title = models.CharField(max_length=150)
 
     created_at = models.DateTimeField(auto_now_add=True)
+    
+    
+    
+class CareerProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="career_profile")
+    skills = models.JSONField(default=list, blank=True)
+    job_titles = models.JSONField(default=list, blank=True)
+    experience_years = models.PositiveSmallIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
     
