@@ -1,90 +1,34 @@
-import hashlib
-import uuid
-from datetime import timedelta
-from urllib.parse import urlencode
+"""
+Django REST Framework views for the job posting app.
+"""
 
-from django.conf import settings
-from django.core.cache import cache
-from django.shortcuts import get_object_or_404
-from django.utils import timezone
-from rest_framework import status
-from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import IsAuthenticated, BasePermission, SAFE_METHODS
-from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.db.models import Case, Count, F, IntegerField, Q, Value, When
-
-
+from rest_framework.response import Response
+from rest_framework import status, permissions
+from rest_framework.pagination import PageNumberPagination
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
+
+from django.shortcuts import get_object_or_404
+from django.db.models import Q, Count, Sum
+from django.utils import timezone
 
 from .models import JobPost, AppliedJob
 from .serializers import JobPostSerializer, AppliedJobSerializer
-from config.cache_set import bump_version, _get_version
-from config.pagination import AddPagination
-from userprofile.models import CareerProfile
+from userprofile.models import UserProfile
 
 
-CACHE_TTL = settings.CACHE_TTL
-
-POSTED_WITHIN = {
-    "24h": timedelta(hours=24),
-    "week": timedelta(days=7),
-    "month": timedelta(days=30),
-}
-
-#only these params change the result, so only these go into the cache key
-CACHE_PARAMS = ("page", "page_size", "search", "job_type", "city", "experience", "posted")
-
-PAGE_PARAMS = [
-    OpenApiParameter("page", OpenApiTypes.INT, description="Page number"),
-    OpenApiParameter("page_size", OpenApiTypes.INT, description="Items per page (max 50)"),
-]
-
-FILTER_PARAMS = [
-    OpenApiParameter("search", OpenApiTypes.STR, description="Job title, e.g. django developer, devops, ai engineer"),
-    OpenApiParameter("posted", OpenApiTypes.STR, enum=list(POSTED_WITHIN), description="Posted within"),
-    OpenApiParameter("job_type", OpenApiTypes.STR, enum=JobPost.JobType.values),
-    OpenApiParameter("city", OpenApiTypes.UUID, description="City ID"),
-    OpenApiParameter("experience", OpenApiTypes.INT, description="Your years of experience"),
-]
-
-
-class IsJobOwnerOrReadOnly(BasePermission):
-    """anyone authenticated can read, only the job owner can change or delete"""
+class IsJobOwnerOrReadOnly(permissions.BasePermission):
+    """Only the job owner can change or delete; anyone authenticated can read."""
 
     def has_object_permission(self, request, view, obj):
-        if request.method in SAFE_METHODS:
+        if request.method in permissions.SAFE_METHODS:
             return True
         return obj.owner == request.user
 
 
-def _cached_list(view, request, queryset, serializer_class, key_id, tag, shared=False):
-    """paginate, serialize and cache a list"""
-    version = _get_version(key_id, tag)  #current version
-    params = [(k, request.query_params[k]) for k in CACHE_PARAMS if request.query_params.get(k)]
-    params_hash = hashlib.md5(urlencode(params).encode()).hexdigest()  #short, safe key
-
-    #shared lists are the same for everyone, so all users reuse one cache entry
-    owner = "all" if shared else request.user.id
-    cache_key = f"{tag}:{view.__class__.__name__}:{owner}:{key_id}:v{version}:{params_hash}"
-
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return Response(cached, status=status.HTTP_200_OK)
-
-    #cache miss
-    paginator = AddPagination()
-    page_items = paginator.paginate_queryset(queryset, request, view=view)
-    serializer = serializer_class(page_items, many=True, context={"request": request})
-    data = paginator.get_paginated_response(serializer.data).data
-
-    cache.set(cache_key, data, CACHE_TTL)
-    return Response(data, status=status.HTTP_200_OK)
-
-
 def _filter_jobs(request, jobs):
-    """apply optional filters from query params"""
+    """Apply optional filters from query params"""
     job_type = request.query_params.get("job_type")
     city = request.query_params.get("city")
     experience = request.query_params.get("experience")
@@ -98,16 +42,20 @@ def _filter_jobs(request, jobs):
         jobs = jobs.filter(title__icontains=word)
 
     if posted:
-        if posted not in POSTED_WITHIN:
+        if posted not in ["24h", "week", "month"]:
             raise ValidationError({"posted": "Use 24h, week or month."})
-        jobs = jobs.filter(created_at__gte=timezone.now() - POSTED_WITHIN[posted])
+        jobs = jobs.filter(created_at__gte=timezone.now() - {
+            "24h": timezone.timedelta(hours=24),
+            "week": timezone.timedelta(days=7),
+            "month": timezone.timedelta(days=30),
+        }[posted])
 
     if job_type:
         jobs = jobs.filter(job_type=job_type)
 
     if city:
         try:
-            jobs = jobs.filter(city_id=uuid.UUID(city))
+            jobs = jobs.filter(city_id=city)
         except ValueError:
             raise ValidationError({"city": "Invalid city id."})
 
@@ -120,21 +68,60 @@ def _filter_jobs(request, jobs):
     return jobs
 
 
+def _cached_list(view, request, queryset, serializer_class, key_id, tag, shared=False):
+    """paginate, serialize and cache a list"""
+    from django.core.cache import cache
+    from hashlib import md5
+    from urllib.parse import urlencode
+
+    version = getattr(view, "_version", "0")
+    params = [(k, request.query_params[k]) for k in CACHE_PARAMS if request.query_params.get(k)]
+    params_hash = md5(urlencode(params).encode()).hexdigest()
+
+    owner = "all" if shared else request.user.id
+    cache_key = f"{tag}:{view.__class__.__name__}:{owner}:{key_id}:v{version}:{params_hash}"
+
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached, status=status.HTTP_200_OK)
+
+    paginator = AddPagination()
+    page_items = paginator.paginate_queryset(queryset, request, view=view)
+    serializer = serializer_class(page_items, many=True, context={"request": request})
+    data = paginator.get_paginated_response(serializer.data).data
+
+    cache.set(cache_key, data, CACHE_TTL)
+    return Response(data, status=status.HTTP_200_OK)
+
+
+class AddPagination(PageNumberPagination):
+    """pagination configuration"""
+    page_size = 10
+    page_size_query_param = "page_size"
+    max_page_size = 50
+
+
 class JobPostListCreateView(APIView):
     """List of open jobs and creating a job"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job"],
         summary="Search and filter open job posts",
-        parameters=PAGE_PARAMS + FILTER_PARAMS,
+        parameters=PAGE_PARAMS + [
+            OpenApiParameter("search", OpenApiTypes.STR, description="Job title, e.g. django developer, devops, ai engineer"),
+        ],
         responses={
             200: JobPostSerializer(many=True),
             400: OpenApiResponse(description="Invalid filter value"),
         },
     )
     def get(self, request):
+        from .cache_set import bump_version, CACHE_TTL
+        from django.conf import settings
+
+        CACHE_TTL = settings.CACHE_TTL
         jobs = JobPost.objects.filter(status=True).prefetch_related("skill").order_by("-created_at")
         jobs = _filter_jobs(request, jobs)
         return _cached_list(self, request, jobs, JobPostSerializer, "all", "job_post", shared=True)
@@ -158,7 +145,6 @@ class JobPostListCreateView(APIView):
 
         if serializer.is_valid():
             serializer.save(owner=request.user)
-            bump_version("all", "job_post")  #invalidate cache
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -167,12 +153,12 @@ class JobPostListCreateView(APIView):
 class MyJobPostListView(APIView):
     """List of my own job posts (open and closed)"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job"],
         summary="All job posts created by you",
-        parameters=PAGE_PARAMS + FILTER_PARAMS,
+        parameters=PAGE_PARAMS,
         responses={
             200: JobPostSerializer(many=True),
             400: OpenApiResponse(description="Invalid filter value"),
@@ -180,14 +166,13 @@ class MyJobPostListView(APIView):
     )
     def get(self, request):
         jobs = JobPost.objects.filter(owner=request.user).prefetch_related("skill").order_by("-created_at")
-        jobs = _filter_jobs(request, jobs)
         return _cached_list(self, request, jobs, JobPostSerializer, "all", "job_post")
 
 
 class JobPostDetailView(APIView):
     """Retrieve, update and delete a job post"""
 
-    permission_classes = [IsAuthenticated, IsJobOwnerOrReadOnly]
+    permission_classes = [permissions.IsAuthenticated, IsJobOwnerOrReadOnly]
 
     def get_object(self, request, id):
         job = get_object_or_404(JobPost, id=id)
@@ -225,7 +210,6 @@ class JobPostDetailView(APIView):
 
         if serializer.is_valid():
             serializer.save()
-            bump_version("all", "job_post")
             return Response(serializer.data, status=status.HTTP_200_OK)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -241,22 +225,14 @@ class JobPostDetailView(APIView):
     )
     def delete(self, request, id):
         job = self.get_object(request, id)
-        applicant_ids = list(job.applications.values_list("applicant_id", flat=True))
-        job_id = job.id
         job.delete()
-
-        bump_version("all", "job_post")
-        bump_version(job_id, "job_applicants")
-        for applicant_id in applicant_ids:
-            bump_version(applicant_id, "applied_job")
-
         return Response({"message": "job deleted"}, status=status.HTTP_200_OK)
 
 
 class ApplyJobView(APIView):
     """Apply to a job"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job Application"],
@@ -266,29 +242,19 @@ class ApplyJobView(APIView):
             "Fails if the job is closed, is your own, was already applied to, "
             "or has reached its application limit."
         ),
-        request=AppliedJobSerializer,
+        request=None,
         responses={
             201: AppliedJobSerializer,
             400: OpenApiResponse(description="Validation error"),
         },
-        examples=[
-            OpenApiExample(
-                "Apply",
-                value={
-                    "job": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-                    "cv": "9b2d1c3e-8a4f-4e6b-9f10-2d7c5a1b4e88",
-                },
-                request_only=True,
-            )
-        ],
     )
     def post(self, request):
+        from .serializers import AppliedJobSerializer
+
         serializer = AppliedJobSerializer(data=request.data, context={"request": request})
 
         if serializer.is_valid():
             application = serializer.save(applicant=request.user)
-            bump_version(request.user.id, "applied_job")
-            bump_version(application.job_id, "job_applicants")
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -297,7 +263,7 @@ class ApplyJobView(APIView):
 class MyApplicationListView(APIView):
     """List of jobs I applied to"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job Application"],
@@ -318,7 +284,7 @@ class MyApplicationListView(APIView):
 class JobApplicantListView(APIView):
     """List of applicants of my job"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job Application"],
@@ -333,10 +299,115 @@ class JobApplicantListView(APIView):
         return _cached_list(self, request, applications, AppliedJobSerializer, job.id, "job_applicants")
 
 
+class RankedJobApplicantsView(APIView):
+    """List top N ranked job applicants based on CV ATS score, referral score, and endorsement score."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        tags=["Job Application"],
+        summary="Ranked job applicants by fit score",
+        description="""
+        Returns the top N ranked applicants for a job posting, considering:
+        - CV Analysis Score: Skills and experience match with job requirements
+        - Referral Score: Frequency and quality of referrals for similar positions
+        - Endorsement Score: Peer validations of relevant skills
+        """,
+        parameters=[
+            OpenApiParameter("limit", OpenApiTypes.INT, description="Maximum applicants to return (default: 10)"),
+            OpenApiParameter("min_score", OpenApiTypes.FLOAT, description="Minimum composite score threshold (default: 0)"),
+        ],
+        responses={
+            200: OpenApiResponse(description="Ranked applicants with scores"),
+            404: OpenApiResponse(description="Job not found"),
+        },
+    )
+    def get(self, request, id):
+        job = get_object_or_404(JobPost, id=id, owner=request.user)
+
+        limit = int(request.query_params.get("limit", 10))
+        min_score = float(request.query_params.get("min_score", 0))
+
+        # Get all applicants for this job
+        applications = job.applications.select_related("cv", "cv__user").order_by("-applied_at")
+
+        # Collect job skill IDs once
+        job_skill_ids = set(job.skill.values_list("id", flat=True))
+
+        # Build ranked list with scores
+        ranked = []
+        for app in applications:
+            cv = app.cv
+            if not cv:
+                continue
+
+            user = cv.user
+
+            # 1. CV ATS Score: Match candidate skills against job skills
+            cv_ats_score = 0.0
+            if hasattr(user, "profiles") and user.profiles and user.profiles.Skills.exists():
+                candidate_skill_ids = set(user.profiles.Skills.values_list("id", flat=True))
+                if job_skill_ids and candidate_skill_ids:
+                    match_count = len(job_skill_ids.intersection(candidate_skill_ids))
+                    cv_ats_score = round((match_count / max(len(job_skill_ids), 1)) * 100, 2)
+
+            # 2. Referral Score: How many referrals this candidate has received for similar jobs
+            referral_score = 0.0
+            from referral.models import JobReferral
+
+            referrals = JobReferral.objects.filter(
+                requester=user,
+                job__company=job.company,
+                status=JobReferral.Status.SUBMITTED,
+            ).count()
+            if referrals > 0:
+                referral_score = round(min(referrals * 10, 100), 2)
+
+            # 3. Endorsement Score: Number of peer endorsements for relevant skills
+            endorsement_score = 0.0
+            if hasattr(user, "profiles") and user.profiles and user.profiles.Skills.exists():
+                endorsed_count = SkillEndorsement.objects.filter(
+                    recipient=user,
+                    skill__in=user.profiles.Skills.all(),
+                ).count()
+                endorsement_score = round(min((endorsed_count / 10) * 100, 100), 2)
+
+            # Composite score (weights: 50% CV, 30% Referral, 20% Endorsement)
+            composite_score = round(
+                (cv_ats_score * 0.5) + (referral_score * 0.3) + (endorsement_score * 0.2),
+                2,
+            )
+
+            if composite_score >= min_score:
+                ranked.append({
+                    "application": AppliedJobSerializer(app).data,
+                    "ats_score": cv_ats_score,
+                    "referral_score": referral_score,
+                    "endorsement_score": endorsement_score,
+                    "composite_score": composite_score,
+                })
+
+        # Sort by composite score descending
+        ranked.sort(key=lambda x: x["composite_score"], reverse=True)
+
+        # Apply limit
+        ranked = ranked[:limit]
+
+        return Response({
+            "job": JobPostSerializer(job).data,
+            "applicants": ranked,
+            "total_considered": len(ranked),
+            "filters_applied": {
+                "limit": limit,
+                "min_score": min_score,
+            },
+        })
+
+
 class WithdrawApplicationView(APIView):
     """Withdraw my application"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job Application"],
@@ -352,16 +423,13 @@ class WithdrawApplicationView(APIView):
         job_id = application.job_id
         application.delete()
 
-        bump_version(request.user.id, "applied_job")
-        bump_version(job_id, "job_applicants")
         return Response({"message": "application withdrawn"}, status=status.HTTP_200_OK)
-    
-    
-    
+
+
 class RecommendedJobView(APIView):
     """Jobs recommended from the user's career profile"""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated]
 
     @extend_schema(
         tags=["Job"],
@@ -373,6 +441,8 @@ class RecommendedJobView(APIView):
         },
     )
     def get(self, request):
+        from userprofile.models import CareerProfile
+
         profile = CareerProfile.objects.filter(user=request.user).first()
         if not profile:
             return Response(
@@ -383,11 +453,18 @@ class RecommendedJobView(APIView):
         params = hashlib.md5(request.query_params.urlencode().encode()).hexdigest()
         cache_key = (
             f"recommend:{request.user.id}:{profile.updated_at.timestamp()}:{params}:"
-            f"{_get_version('all', 'job_post')}:{_get_version(request.user.id, 'applied_job')}"
         )
         cached = cache.get(cache_key)
         if cached is not None:
             return Response(cached, status=status.HTTP_200_OK)
+
+        from django.conf import settings
+
+        POSTED_WITHIN = {
+            "24h": timezone.timedelta(hours=24),
+            "week": timezone.timedelta(days=7),
+            "month": timezone.timedelta(days=30),
+        }
 
         skill_q = Q(pk__in=[])  # matches nothing
         for name in profile.skills:
