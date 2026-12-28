@@ -34,6 +34,7 @@ urlpatterns = [
     path("api/peer/",include("peer.urls")),
     path("api/user-profile/",include("userprofile.urls")),
     path("api/jobs/",include("job_posting.urls")),
+    path("api/referrals/",include("referral.urls")),
     path("api/notification",include("notifications.urls")),
     path("api/messages/", include("messaging.urls")),
     

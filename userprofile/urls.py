@@ -12,10 +12,12 @@ from .views import (
     AddCVView,
     CVListView,
     CVDetailView,
+    EmploymentHistoryListView,
+    EmploymentHistoryCreateView,
 )
 
 urlpatterns = [
-    
+
     path(
         "create/",
         UserProfileCreateView.as_view(),
@@ -56,5 +58,9 @@ urlpatterns = [
     path("cv/add/",AddCVView.as_view(),name="add-cv"),
     path("cvs/", CVListView.as_view()),
     path("cvs/<uuid:pk>/", CVDetailView.as_view()),
+
+    # employment history
+    path("employment-history/", EmploymentHistoryListView.as_view(), name="employment-history-list"),
+    path("employment-history/create/", EmploymentHistoryCreateView.as_view(), name="employment-history-create"),
 
 ]

@@ -27,7 +27,7 @@ from .serializers import (
     _ProfileProjectDoc,
     _UserProfileDetailDoc,
 )
-from .models import UserProfile, ProjectDescription, ProjectMedia,CV
+from .models import UserProfile, ProjectDescription, ProjectMedia,CV,EmploymentHistory
 from config.permissions import IsOwnerOrReadOnly
 from config.cache_set import _get_version,bump_version,_version_key
 from config.pagination import AddPagination
@@ -1033,4 +1033,73 @@ class CVDetailView(APIView):
         return Response(
             {"message": "CV deleted successfully"},
             status=status.HTTP_200_OK,
+        )
+
+class EmploymentHistoryListView(APIView):
+    """List the authenticated user's employment history."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        histories = (
+            EmploymentHistory.objects.filter(user=request.user)
+            .select_related("company")
+            .order_by("-start_date")
+        )
+        data = [
+            {
+                "id": str(h.id),
+                "user": str(h.user_id),
+                "company": str(h.company_id),
+                "title": h.title,
+                "start_date": h.start_date.isoformat() if h.start_date else None,
+                "end_date": h.end_date.isoformat() if h.end_date else None,
+                "is_current": h.is_current,
+            }
+            for h in histories
+        ]
+        return Response(data)
+
+
+class EmploymentHistoryCreateView(APIView):
+    """Create employment history for the authenticated user."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        data = request.data
+        company_id = data.get("company")
+        title = data.get("title")
+        start_date = data.get("start_date")
+        end_date = data.get("end_date")
+        is_current = data.get("is_current", False)
+
+        from admin_panel.models import Company
+        company = Company.objects.get(id=company_id)
+
+        try:
+            h = EmploymentHistory(
+                user=request.user,
+                company=company,
+                title=title,
+                start_date=start_date,
+                end_date=end_date,
+                is_current=is_current,
+            )
+            h.full_clean()
+            h.save()
+        except Exception as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            {
+                "id": str(h.id),
+                "user": str(h.user_id),
+                "company": str(h.company_id),
+                "title": h.title,
+                "start_date": h.start_date.isoformat(),
+                "end_date": h.end_date.isoformat() if h.end_date else None,
+                "is_current": h.is_current,
+            },
+            status=status.HTTP_201_CREATED,
         )

@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     'admin_panel',
     'peer',
     "job_posting",
+    "referral",
     "notifications",
     "messaging",
     

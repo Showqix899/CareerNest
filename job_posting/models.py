@@ -4,7 +4,7 @@ import uuid
 # Create your models here.
 #import models 
 from accounts.models import User
-from admin_panel.models import Skill,City
+from admin_panel.models import Skill,City,Company
 from userprofile.models import CV
 
 from django.contrib.postgres.indexes import GinIndex, OpClass
@@ -45,6 +45,7 @@ class JobPost(models.Model):
     mail= models.EmailField(null=True,blank=True)
     contact_number = models.CharField(max_length=20,null=True,blank=True)
     apply_link = models.URLField(null=True,blank=True)
+    company = models.ForeignKey(Company,on_delete=models.CASCADE,related_name="job_posts",null=True,blank=True)
     max_applicant = models.PositiveBigIntegerField(null=True,blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

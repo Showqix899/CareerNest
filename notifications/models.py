@@ -7,7 +7,12 @@ class Notification(models.Model):
     class Type(models.TextChoices):
         PEER_REQUEST_SENT = "peer_request_sent", "Peer request sent"
         PEER_REQUEST_ACCEPTED = "peer_request_accepted", "Peer request accepted"
-        # later: JOB_ACCEPTED = "job_accepted", "Job accepted"
+        # Job referral notifications
+        JOB_REFERRAL_SENT = "job_referral_sent", "Job referral request sent"
+        JOB_REFERRAL_ACCEPTED = "job_referral_accepted", "Job referral request accepted"
+        JOB_REFERRAL_DECLINED = "job_referral_declined", "Job referral request declined"
+        JOB_REFERRAL_SUBMITTED = "job_referral_submitted", "Referral submitted"
+        JOB_REFERRAL_WITHDRAWN = "job_referral_withdrawn", "Referral withdrawn"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
