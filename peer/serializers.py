@@ -1,12 +1,8 @@
 from rest_framework import serializers
 from .models import Peer,PeerRequest
-from .models import User
+from .models import User,SkillEndorsement
 from django.db.models import Q
 
-
-
-from django.db.models import Q
-from rest_framework import serializers
 
 from .models import Peer, PeerRequest, User
 
@@ -73,3 +69,101 @@ class PeerSerializer(serializers.ModelSerializer):
         model = Peer
         fields = ["id","sender","receiver","responded_at"]
         read_only_fields = fields
+        
+class SkillEndorsementSerializer(serializers.ModelSerializer):
+
+    endorser_name = serializers.CharField(
+        source="endorser.full_name",
+        read_only=True
+    )
+
+    recipient_name = serializers.CharField(
+        source="recipient.full_name",
+        read_only=True
+    )
+
+    skill_name = serializers.CharField(
+        source="skill.name",
+        read_only=True
+    )
+
+    class Meta:
+
+        model = SkillEndorsement
+
+        fields = [
+            "id",
+            "endorser",
+            "endorser_name",
+            "recipient",
+            "recipient_name",
+            "skill",
+            "skill_name",
+            "created_at"
+        ]
+
+        read_only_fields = [
+            "id",
+            "endorser",
+            "created_at"
+        ]
+
+    def validate(self, attrs):
+
+        request = self.context["request"]
+
+        endorser = request.user
+        recipient = attrs.get("recipient")
+        skill = attrs.get("skill")
+
+        # Prevent self endorsement
+        if endorser == recipient:
+            raise serializers.ValidationError(
+                "You cannot endorse your own skills."
+            )
+
+        # Check accepted peer relationship
+        is_peer = Peer.objects.filter(
+            Q(sender=endorser, receiver=recipient) |
+            Q(sender=recipient, receiver=endorser)
+        ).exists()
+
+        if not is_peer:
+            raise serializers.ValidationError(
+                "You can only endorse your accepted peers."
+            )
+
+        # Check whether the skill belongs to recipient
+        try:
+            recipient_profile = recipient.profiles
+        except Exception:
+            raise serializers.ValidationError(
+                "Recipient profile does not exist."
+            )
+
+        if not recipient_profile.Skills.filter(
+            pk=skill.pk
+        ).exists():
+
+            raise serializers.ValidationError(
+                "This skill does not belong to the recipient's profile."
+            )
+
+        # Prevent duplicate endorsement
+        if SkillEndorsement.objects.filter(
+            endorser=endorser,
+            recipient=recipient,
+            skill=skill
+        ).exists():
+
+            raise serializers.ValidationError(
+                "You have already endorsed this skill."
+            )
+
+        return attrs
+
+    def create(self, validated_data):
+
+        validated_data["endorser"] = self.context["request"].user
+
+        return super().create(validated_data)

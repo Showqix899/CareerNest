@@ -9,6 +9,9 @@ from django.conf import settings
 from django.db import transaction
 from notifications.models import Notification
 from notifications.services import notify
+from rest_framework.exceptions import ValidationError
+from rest_framework import generics, permissions
+
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
@@ -18,6 +21,9 @@ from drf_spectacular.utils import (
     extend_schema,
 )
 
+
+from .models import SkillEndorsement,User
+from .serializers import SkillEndorsementSerializer
 from .models import Peer, PeerRequest
 from .serializers import PeerRequestSerialzer, SendPeerRequestSerializer, PeerSerializer
 from config.cache_set import bump_version,_version_key,_get_version
@@ -295,5 +301,100 @@ class PeerCancelation(APIView):
             "message":"peer canceled",
             
         },status = status.HTTP_200_OK)
-         
         
+        
+        
+
+# 1. Create endorsement
+class CreateEndorsementView(generics.CreateAPIView):
+
+    queryset = SkillEndorsement.objects.all()
+
+    serializer_class = SkillEndorsementSerializer
+
+    permission_classes = [permissions.IsAuthenticated]
+
+
+# 2. Get endorsements received by a user
+class UserEndorsementListView(generics.ListAPIView):
+
+    serializer_class = SkillEndorsementSerializer
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+
+        user_id = self.kwargs.get("user_id")
+
+        recipient = get_object_or_404(
+            User,
+            id=user_id
+        )
+
+        return SkillEndorsement.objects.filter(
+            recipient=recipient
+        ).select_related(
+            "endorser",
+            "recipient",
+            "skill"
+        )
+
+
+# 3. Remove your own endorsement
+class DeleteEndorsementView(generics.DestroyAPIView):
+
+    serializer_class = SkillEndorsementSerializer
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+
+        return SkillEndorsement.objects.filter(
+            endorser=self.request.user
+        )
+        
+        
+class UserSkillEndorsementView(APIView):
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, user_id):
+
+        recipient = get_object_or_404(
+            User,
+            id=user_id
+        )
+
+        profile = recipient.profiles
+
+        skills = profile.Skills.annotate(
+            endorsement_count=Count(
+                "endorsements",
+                filter=Q(
+                    endorsements__recipient=recipient
+                ),
+                distinct=True
+            )
+        )
+
+        data = []
+
+        for skill in skills:
+
+            endorsed_by_me = SkillEndorsement.objects.filter(
+                endorser=request.user,
+                recipient=recipient,
+                skill=skill
+            ).exists()
+
+            data.append({
+                "skill_id": str(skill.pk),
+                "skill_name": skill.name,
+                "endorsement_count": skill.endorsement_count,
+                "endorsed_by_me": endorsed_by_me
+            })
+
+        return Response({
+            "user": recipient.full_name,
+            "skills": data
+        })
